@@ -2,10 +2,11 @@
 POST /v1/chat/completions
 GET  /v1/models
 
-Milestone 1 scope: a pure pass-through proxy. No guardrails, no cache,
-no routing yet — those are added in milestones 2-4 as separate modules
-that this same handler will call into. Keeping this handler thin now
-means later milestones mostly ADD calls here rather than rewriting it.
+Milestone 1: pure pass-through proxy.
+Milestone 2: session guardrails (repeated-request blocking, token budget).
+Milestone 3: semantic cache -- checked AFTER the repeated-request check but
+BEFORE the token budget reservation, so a cache hit never touches the
+session's token budget (it has zero real provider cost).
 
 Streaming is explicitly rejected (not silently ignored) because silently
 returning a non-streaming response to a client expecting a stream would
@@ -20,6 +21,7 @@ import uuid
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse
 
+from app.cache import get_cache
 from app.guardrails import GuardrailBlocked, get_guardrail_manager
 from app.provider import forward_chat_completion
 from app.schemas.chat import ChatCompletionRequest, build_error_response
@@ -29,9 +31,9 @@ logger = logging.getLogger("app.api.chat")
 
 router = APIRouter(tags=["chat"])
 
-# Static for milestone 1. Will likely become provider-driven or
-# configuration-driven once the router/provider abstraction (milestone 4)
-# needs to advertise which models it actually routes between.
+# Static for now. Will likely become provider-driven or configuration-driven
+# once the router/provider abstraction (milestone 4) needs to advertise
+# which models it actually routes between.
 SUPPORTED_MODELS = [
     "openai/gpt-oss-20b",
     "llama-3.3-70b-versatile",
@@ -59,9 +61,8 @@ async def chat_completions(
 
     # A missing X-Session-ID falls back to a shared "unassigned" bucket.
     # IMPORTANT: this gives NO real isolation -- every client that omits
-    # the header shares one guardrail budget and fingerprint history. This
-    # is intentional (it never silently fails the request) but worth
-    # knowing: always send a real X-Session-ID in practice.
+    # the header shares one guardrail budget and fingerprint history.
+    # Always send a real X-Session-ID in practice.
     session_id = x_session_id or "unassigned"
 
     response_headers = {
@@ -88,6 +89,9 @@ async def chat_completions(
     fingerprint = manager.compute_fingerprint(payload)
 
     # --- Guardrail check 1: repeated-request loop detection ---
+    # Runs regardless of caching -- an agent stuck re-sending the same
+    # request should be stopped even if every repeat would be a cheap
+    # cache hit; the loop itself is the problem, not just its cost.
     try:
         await manager.check_repeated_request(session_id, fingerprint)
     except GuardrailBlocked as blocked:
@@ -102,6 +106,32 @@ async def chat_completions(
             ),
             headers=response_headers,
         )
+
+    # --- Semantic cache lookup (milestone 3) ---
+    # Checked BEFORE the token budget reservation: a cache hit has zero
+    # real provider cost, so it should never consume any of the session's
+    # token budget. Cache failures are handled inside app/cache.py and
+    # always come back as a plain "miss" (fail open) -- never an exception.
+    cache = get_cache()
+    cache_hit = cache.lookup(payload)
+    if cache_hit is not None:
+        logger.info(
+            "Cache HIT: session=%s request_id=%s similarity=%.4f",
+            session_id, request_id, cache_hit.similarity_score,
+        )
+        response_body = dict(cache_hit.response_body)
+        # Distinguishes this from a real provider call for anything reading
+        # the response (and later, telemetry in milestone 5) -- the
+        # original 'usage' field is left untouched for informational
+        # purposes (what the answer would have cost), but this extra
+        # 'cache' object makes clear NO new provider tokens were spent.
+        response_body["cache"] = {
+            "hit": True,
+            "similarity_score": cache_hit.similarity_score,
+            "cached_at": cache_hit.cached_at,
+        }
+        cache_headers = {**response_headers, "X-Cache-Status": "HIT"}
+        return JSONResponse(status_code=200, content=response_body, headers=cache_headers)
 
     # --- Guardrail check 2: token budget (reserve BEFORE calling the provider) ---
     estimated_tokens = estimate_tokens_for_messages(
@@ -134,8 +164,13 @@ async def chat_completions(
             actual_tokens = usage.get("total_tokens")
     await manager.reconcile_tokens(session_id, estimated_tokens, actual_tokens)
 
+    # --- Store a successful, eligible response in the cache for next time ---
+    if result.status_code == 200 and isinstance(result.body, dict):
+        cache.store(payload, result.body)
+
+    cache_headers = {**response_headers, "X-Cache-Status": "MISS"}
     return JSONResponse(
         status_code=result.status_code,
         content=result.body,
-        headers=response_headers,
+        headers=cache_headers,
     )

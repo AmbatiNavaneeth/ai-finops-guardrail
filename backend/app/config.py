@@ -67,6 +67,31 @@ class Settings(BaseSettings):
     # How often (seconds) the background cleanup task sweeps for expired
     # sessions. Independent of session_expiry_seconds itself.
     session_cleanup_interval_seconds: float = 300.0
+    
+    
+    # --- Semantic cache (milestone 3) ---
+    # Folder where Qdrant's local (embedded, no-server) storage lives.
+    qdrant_storage_path: str = "./qdrant_storage"
+
+    # Qdrant collection name for cached chat completions.
+    cache_collection_name: str = "chat_completions_cache"
+
+    # FastEmbed model used to turn message text into vectors for similarity
+    # search. 384-dimensional output.
+    embedding_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
+
+    # Minimum cosine similarity (0-1) for a cached entry to count as a hit.
+    cache_similarity_threshold: float = 0.90
+
+    # How long (seconds) a cached entry stays valid before being treated as
+    # expired (and no longer returned, even if otherwise a good match).
+    cache_ttl_seconds: float = 86_400.0  # 24 hours
+
+    # Requests with a `temperature` ABOVE this value are considered too
+    # non-deterministic to cache safely (high temperature = "give me a
+    # different answer each time", which defeats the point of caching).
+    cache_max_temperature_for_eligibility: float = 0.2
+    
 
     model_config = SettingsConfigDict(
         env_file=".env",
