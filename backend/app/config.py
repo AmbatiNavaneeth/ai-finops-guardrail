@@ -1,0 +1,93 @@
+"""
+Centralized configuration for the whole backend.
+
+Why this file exists:
+Every other module (database, provider, future guardrails/cache/router)
+needs configuration values like API keys, base URLs, and timeouts.
+Instead of scattering `os.environ.get(...)` calls everywhere, we load
+everything once here into a typed `Settings` object. This gives us:
+  - Validation at startup (fail fast if something required is missing)
+  - Autocomplete / type checking in editors
+  - One obvious place to look when you need to know "what can I configure?"
+
+`pydantic-settings` automatically reads from environment variables AND
+from a `.env` file in the working directory (loaded via python-dotenv
+under the hood), with environment variables taking priority over `.env`.
+"""
+
+from functools import lru_cache
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    # --- Provider configuration ---
+    # Base URL of the OpenAI-compatible provider we forward requests to.
+    # Kept configurable (not hardcoded to Groq) so we can swap providers later
+    # without touching code, per the "extensible provider interface" goal.
+    target_base_url: str = "https://api.groq.com/openai/v1"
+
+    # Provider API key. NEVER logged, NEVER returned to the client.
+    llm_api_key: str = ""
+
+    # How long we wait for the provider before giving up. Kept short and
+    # configurable so a slow provider can't hang the proxy indefinitely.
+    provider_timeout_seconds: float = 30.0
+
+    # --- App server configuration ---
+    app_host: str = "0.0.0.0"
+    app_port: int = 8000
+
+    # Comma-separated origins allowed to call this API from a browser
+    # (the React dashboard, in later milestones). Stored as a raw string
+    # and split into a list via the `cors_origins_list` property below,
+    # because env vars are always strings.
+    cors_origins: str = "http://localhost:5173"
+
+    # --- Database configuration ---
+    database_url: str = "sqlite:///./finops.db"
+
+    # --- Session guardrails (milestone 2) ---
+    # Max tokens (estimated + actual, combined) a single session may consume
+    # before new requests are blocked with HTTP 429.
+    session_token_budget: int = 10_000
+
+    # How many times IN A ROW the exact same request must appear for a
+    # session before it gets blocked as a likely runaway loop.
+    repeated_request_block_threshold: int = 3
+
+    # The time window (seconds) within which those repeats must occur to
+    # count. Repeats spread out past this window don't trigger a block.
+    repeated_request_window_seconds: float = 60.0
+
+    # A session with no activity for this many seconds is considered
+    # expired and its state (fingerprint history, token usage) is cleared,
+    # giving it a fresh budget if reused.
+    session_expiry_seconds: float = 3600.0
+
+    # How often (seconds) the background cleanup task sweeps for expired
+    # sessions. Independent of session_expiry_seconds itself.
+    session_cleanup_interval_seconds: float = 300.0
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """
+    Returns a cached Settings instance.
+
+    Using lru_cache means the .env file / environment is only read once per
+    process, and every part of the app that calls get_settings() gets the
+    exact same object — important once we add things like in-memory session
+    state that depend on consistent config.
+    """
+    return Settings()

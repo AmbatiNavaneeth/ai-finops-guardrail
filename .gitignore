@@ -1,0 +1,28 @@
+# Secrets
+.env
+backend/.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Databases
+*.db
+*.db-journal
+
+# Qdrant local storage (added in milestone 3)
+qdrant_storage/
+
+# Node / frontend (added in milestone 6)
+node_modules/
+dist/
+.vite/
+
+# OS/editor
+.DS_Store
+.idea/
+.vscode/
