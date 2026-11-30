@@ -92,6 +92,26 @@ class Settings(BaseSettings):
     # different answer each time", which defeats the point of caching).
     cache_max_temperature_for_eligibility: float = 0.2
     
+    
+    # --- Model router (milestone 4) ---
+    # Master on/off switch for routing.
+    router_enabled: bool = True
+
+    # The special `model` value a client sends to OPT IN to routing. Any
+    # other explicit model name is always honored as-is -- routing never
+    # overrides a client's explicit choice.
+    router_auto_trigger_model: str = "auto"
+
+    # The model used for prompts classified as "simple".
+    router_simple_model: str = "openai/gpt-oss-20b"
+
+    # The model used for prompts classified as "complex" (long and/or code-heavy).
+    router_complex_model: str = "openai/gpt-oss-120b"
+
+    # A prompt (combined message text) longer than this many characters is
+    # classified as "complex", regardless of content.
+    router_complexity_char_threshold: int = 600
+    
 
     model_config = SettingsConfigDict(
         env_file=".env",

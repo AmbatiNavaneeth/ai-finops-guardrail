@@ -4,9 +4,10 @@ GET  /v1/models
 
 Milestone 1: pure pass-through proxy.
 Milestone 2: session guardrails (repeated-request blocking, token budget).
-Milestone 3: semantic cache -- checked AFTER the repeated-request check but
-BEFORE the token budget reservation, so a cache hit never touches the
-session's token budget (it has zero real provider cost).
+Milestone 3: semantic cache (checked before the token budget reservation).
+Milestone 4: rule-based model routing -- resolved FIRST, before anything
+else, so the cache, the token budget, and the provider call all operate
+on the REAL resolved model, never the "auto" placeholder.
 
 Streaming is explicitly rejected (not silently ignored) because silently
 returning a non-streaming response to a client expecting a stream would
@@ -24,6 +25,7 @@ from fastapi.responses import JSONResponse
 from app.cache import get_cache
 from app.guardrails import GuardrailBlocked, get_guardrail_manager
 from app.provider import forward_chat_completion
+from app.router import resolve_model
 from app.schemas.chat import ChatCompletionRequest, build_error_response
 from app.token_utils import estimate_tokens_for_messages
 
@@ -31,12 +33,13 @@ logger = logging.getLogger("app.api.chat")
 
 router = APIRouter(tags=["chat"])
 
-# Static for now. Will likely become provider-driven or configuration-driven
-# once the router/provider abstraction (milestone 4) needs to advertise
-# which models it actually routes between.
+# Static for now. Includes "auto", the model routing's opt-in trigger
+# value (see app/router.py), alongside the two real models it routes
+# between.
 SUPPORTED_MODELS = [
+    "auto",
     "openai/gpt-oss-20b",
-    "llama-3.3-70b-versatile",
+    "openai/gpt-oss-120b",
 ]
 
 
@@ -85,13 +88,34 @@ async def chat_completions(
         )
 
     payload = body.model_dump(exclude_none=True)
+
+    # --- Model routing (milestone 4) ---
+    # Resolved FIRST, before fingerprinting, caching, or budget checks, so
+    # everything downstream operates on the REAL model, not "auto".
+    routing_decision = resolve_model(payload)
+    payload["model"] = routing_decision.routed_model
+    logger.info(
+        "Routing: request_id=%s requested_model=%s routed_model=%s used_routing=%s reason=%s",
+        request_id, routing_decision.requested_model, routing_decision.routed_model,
+        routing_decision.used_routing, routing_decision.reason,
+    )
+    response_headers["X-Requested-Model"] = routing_decision.requested_model
+    response_headers["X-Routed-Model"] = routing_decision.routed_model
+
+    def _with_routing_info(body_dict: dict) -> dict:
+        result = dict(body_dict)
+        result["routing"] = {
+            "requested_model": routing_decision.requested_model,
+            "routed_model": routing_decision.routed_model,
+            "used_routing": routing_decision.used_routing,
+            "reason": routing_decision.reason,
+        }
+        return result
+
     manager = get_guardrail_manager()
     fingerprint = manager.compute_fingerprint(payload)
 
     # --- Guardrail check 1: repeated-request loop detection ---
-    # Runs regardless of caching -- an agent stuck re-sending the same
-    # request should be stopped even if every repeat would be a cheap
-    # cache hit; the loop itself is the problem, not just its cost.
     try:
         await manager.check_repeated_request(session_id, fingerprint)
     except GuardrailBlocked as blocked:
@@ -108,10 +132,6 @@ async def chat_completions(
         )
 
     # --- Semantic cache lookup (milestone 3) ---
-    # Checked BEFORE the token budget reservation: a cache hit has zero
-    # real provider cost, so it should never consume any of the session's
-    # token budget. Cache failures are handled inside app/cache.py and
-    # always come back as a plain "miss" (fail open) -- never an exception.
     cache = get_cache()
     cache_hit = cache.lookup(payload)
     if cache_hit is not None:
@@ -120,16 +140,12 @@ async def chat_completions(
             session_id, request_id, cache_hit.similarity_score,
         )
         response_body = dict(cache_hit.response_body)
-        # Distinguishes this from a real provider call for anything reading
-        # the response (and later, telemetry in milestone 5) -- the
-        # original 'usage' field is left untouched for informational
-        # purposes (what the answer would have cost), but this extra
-        # 'cache' object makes clear NO new provider tokens were spent.
         response_body["cache"] = {
             "hit": True,
             "similarity_score": cache_hit.similarity_score,
             "cached_at": cache_hit.cached_at,
         }
+        response_body = _with_routing_info(response_body)
         cache_headers = {**response_headers, "X-Cache-Status": "HIT"}
         return JSONResponse(status_code=200, content=response_body, headers=cache_headers)
 
@@ -152,8 +168,8 @@ async def chat_completions(
             headers=response_headers,
         )
 
-    # Forward exactly what the client sent (as a dict), so unknown/extra
-    # fields the client included are preserved rather than dropped.
+    # Forward the (routed) payload. Unknown/extra fields the client
+    # included are preserved rather than dropped.
     result = await forward_chat_completion(payload)
 
     # --- Reconcile: prefer the provider's actual usage over our estimate ---
@@ -168,9 +184,13 @@ async def chat_completions(
     if result.status_code == 200 and isinstance(result.body, dict):
         cache.store(payload, result.body)
 
+    response_body = result.body
+    if result.status_code == 200 and isinstance(result.body, dict):
+        response_body = _with_routing_info(result.body)
+
     cache_headers = {**response_headers, "X-Cache-Status": "MISS"}
     return JSONResponse(
         status_code=result.status_code,
-        content=result.body,
+        content=response_body,
         headers=cache_headers,
     )
