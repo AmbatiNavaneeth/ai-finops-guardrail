@@ -6,7 +6,7 @@ and protect against runaway agents via session guardrails and token budgets.
 
 ## Project status
 
-**Milestone 2 of 7 — complete.** (Milestone 1 also complete.)
+**Milestone 5 of 7 — complete.** (Milestones 1-4 also complete.)
 
 Milestone 1: project setup, configuration loading, database connection,
 health endpoint, and a working pass-through proxy for
@@ -14,12 +14,23 @@ health endpoint, and a working pass-through proxy for
 
 Milestone 2: session-based guardrails — a repeated-identical-request
 blocker and a per-session token budget, both enforced with proper
-locking so concurrent requests can't bypass them. Plus
-`dummy_agent/broken_agent.py` and `dummy_agent/normal_client.py`,
-demonstrating the block actually happening (and legitimate traffic not
-being wrongly blocked).
+locking so concurrent requests can't bypass them.
 
-No caching or model routing yet — those are milestones 3 and 4.
+Milestone 3: local semantic cache (Qdrant + FastEmbed). Semantically
+similar requests are answered from cache instead of calling Groq again.
+
+Milestone 4: rule-based model router. A request that explicitly opts in
+(`"model": "auto"`) gets classified as simple or complex and routed to a
+configurable cheap or strong model. An explicit model name is always
+honored as-is.
+
+Milestone 5: every request (success, cache hit, guardrail block, or
+streaming rejection) is now recorded in a real SQLite table, with
+configurable per-model pricing and two new endpoints — `GET /api/metrics`
+(aggregate totals) and `GET /api/logs` (paginated, filterable raw log) —
+to actually report on it.
+
+No dashboard yet — that's milestone 6, which will visualize this same data.
 
 ## Important: where to actually run this
 
@@ -78,7 +89,7 @@ pytest -v
 ```
 
 All tests mock the provider call (no real Groq traffic, no API key needed
-for tests to pass). Expect something like `6 passed`.
+for tests to pass).
 
 ## Manual real-provider smoke test
 
@@ -94,14 +105,13 @@ reply plus token usage, proving the full round trip works end-to-end.
 It is **not** part of the automated test suite on purpose (it costs a
 small amount of real money and depends on network/API availability).
 
-## API quick reference (milestone 1)
+## API quick reference
 
 ### `GET /health`
 Returns `{"status": "ok" | "degraded", "database": "connected" | "unreachable"}`.
 
 ### `GET /v1/models`
-Returns a static OpenAI-style model list (hardcoded for now; will likely
-become configuration- or provider-driven once routing is added).
+Returns a static OpenAI-style model list (hardcoded for now).
 
 ### `POST /v1/chat/completions`
 OpenAI-compatible. Strongly recommended header: `X-Session-ID` — this is
@@ -143,41 +153,121 @@ session's budget and history. This only works correctly with a single
 server process — a later milestone would need to move this to a shared
 store (e.g. Redis) to work with multiple workers.
 
+- **Semantic cache (milestone 3):** a request semantically similar
+  (cosine similarity ≥ 0.90, configurable) to one answered recently gets
+  the cached answer instead of a new Groq call — response includes
+  `"cache": {"hit": true, "similarity_score": ..., "cached_at": ...}`
+  and the response header `X-Cache-Status: HIT` (vs `MISS` for a real
+  call). A cache hit consumes **zero** session token budget, since
+  nothing was really spent. Only requests WITHOUT `tools`/`tool_choice`
+  and with `temperature` at or below 0.2 (configurable) are cached —
+  everything else always goes to the real provider. Cached entries expire
+  after 24 hours (configurable). The cache is shared across ALL
+  sessions (it's about the request content, not who asked) — only the
+  guardrails in milestone 2 are per-session.
+- **Model routing (milestone 4):** send `"model": "auto"` to opt in.
+  Short, plain-text prompts route to `openai/gpt-oss-20b` (configurable);
+  long or code-looking prompts (markdown code fences, `def`, `class`,
+  `SELECT`, etc.) route to `openai/gpt-oss-120b` (configurable).
+  **Sending any OTHER model name explicitly is always honored exactly as
+  given — routing never silently overrides your choice.** The response
+  includes a `"routing"` object (`requested_model`, `routed_model`,
+  `used_routing`, `reason`) and the headers `X-Requested-Model` /
+  `X-Routed-Model`, so the actual model used is always transparent.
+  **Honest limitation:** this is basic length/pattern matching, not an
+  intelligent classifier — it will misjudge some prompts (a short but
+  genuinely hard question looks "simple" to it).
+
+### `GET /api/metrics`
+Aggregate totals across every recorded request: `total_requests`, cache
+hit rate and hit count, guardrail block counts (repeated-request and
+over-budget, counted separately), how many requests used routing, total
+input/output/combined tokens, and estimated provider cost / baseline
+cost / savings (in dollars, based on the pricing table).
+
+### `GET /api/logs`
+The raw, per-request log, newest first. Query parameters: `limit`
+(default 50, max 200), `offset` (default 0), and optional filters
+`session_id`, `cache_status` (`HIT`/`MISS`/`n/a`), `status_code`.
+Returns `{"total": ..., "limit": ..., "offset": ..., "items": [...]}`.
+
+**How "estimated savings" is calculated (an explicit, documented
+assumption, not a hidden one):** if a request used routing (`"auto"`),
+the "baseline" (what it would have cost without any of this project's
+optimizations) assumes you'd have otherwise defaulted to the configured
+STRONG model — a conservative "if in doubt, use the safe option"
+assumption, since `"auto"` was never a real, priced model to compare
+against. If routing wasn't used, the baseline is simply that same
+model's price, so only caching (not routing) can show savings in that
+case. A cache hit always shows 100% of its baseline cost as savings,
+since nothing was actually spent.
+
 ## Known limitations at this milestone (intentional, not bugs)
 
-- No caching yet: every non-blocked request hits the real provider.
-- Guardrail state is in-memory only (see note above) — resets on
-  restart, single-process only.
+- Guardrail state is in-memory only — resets on restart, single-process
+  only. The semantic cache, by contrast, IS persisted to disk
+  (`qdrant_storage/`), so it survives a server restart.
 - Token budget enforcement uses an ESTIMATE (via tiktoken) before the
   call, reconciled with the provider's real usage after. The estimate
-  can be off by a bit for non-OpenAI models like Groq's, since it uses a
-  general-purpose encoding, not each model's exact tokenizer.
-- No cost/telemetry recording yet: nothing is written to the database
-  beyond the tables being created. `/api/metrics` and `/api/logs` don't
-  exist yet.
+  can be off by a bit for non-OpenAI models like Groq's.
+- The semantic cache's similarity check is NOT a guarantee of
+  correctness — it's a measure of how similar the WORDING is, not
+  whether the cached answer is still accurate or appropriate for a
+  subtly different question. A 0.90 threshold is a reasonable default,
+  not a proof of safety.
+- **Pricing numbers are a snapshot, not live data.** The default prices
+  in `app/config.py` were Groq's published rates for these two models
+  when this was written. Verify current rates at
+  console.groq.com/docs/models before trusting these for real budgeting.
+- **When a provider call fails before returning any usage data** (e.g. a
+  timeout), token counts fall back to our pre-call ESTIMATE, and
+  `output_tokens` is recorded as 0 in that case (we have no way to
+  estimate output length before a response exists) — `tokens_source:
+  "estimate"` in the logs makes this visible rather than hiding it.
+- **The database session is used synchronously inside an async request
+  handler** (a common, acceptable simplification for SQLite + FastAPI at
+  this scale) — a high-throughput production deployment would likely
+  move to an async database driver or a thread pool instead.
 - `GET /v1/models` is a hardcoded list, not fetched from the provider.
 - No authentication on any endpoint — do not expose this outside your
   own machine/network until milestone 7 (production hardening).
 
-## Running the milestone 2 demo scripts
+## First run note: the embedding model downloads once
+
+The very first time the cache is used (either a real request, or running
+`pytest` for the first time), FastEmbed downloads the `all-MiniLM-L6-v2`
+model (~90MB) from the internet. This is a ONE-TIME download, cached
+under your user profile afterward — every run after that is fast and
+doesn't need the internet for this part. If your network blocks
+Hugging Face downloads, this step will fail (and, per the fail-open
+design, caching will simply be disabled rather than breaking requests).
+
+## Running the demo scripts
 
 With the server running and a real `LLM_API_KEY` in `.env`:
 
 ```powershell
-# Shows the repeated-request guardrail blocking a stuck agent with HTTP 429
+# Milestone 2: shows the repeated-request guardrail blocking a stuck agent with HTTP 429
 python dummy_agent/broken_agent.py
 
-# Shows that varied, legitimate requests are never wrongly blocked
+# Milestone 2: shows that varied, legitimate requests are never wrongly blocked
 python dummy_agent/normal_client.py
+
+# Milestone 3: asks the same question twice, shows the 2nd one served from cache (near-instant, $0)
+python dummy_agent/cache_savings_demo.py
+
+# Milestone 4: shows a simple question and a code question getting routed to different models
+python dummy_agent/router_demo.py
 ```
 
-Both make a few real calls to Groq (small real cost), which is why
+All of these make real calls to Groq (small real cost), which is why
 they're separate scripts rather than part of the automated test suite.
 
-## What's next (milestone 3)
+## What's next (milestone 6)
 
-Qdrant-based semantic caching: identical or near-identical (similarity
-≥ 0.90, configurable) requests get answered from a local cache instead of
-calling Groq again, with safe eligibility rules (no caching of
-tool-calling requests), TTL/expiry, and fail-open behavior if the cache
-itself has a problem.
+A React dashboard (Vite, Tailwind, Recharts, Lucide React) that actually
+consumes `GET /api/metrics` and `GET /api/logs` — KPI cards for cost
+saved, tokens saved, cache hit rate, requests, and blocked loops; charts
+for request volume and cost comparison; a request log table. No fake
+data — if the backend has no requests logged yet, the dashboard shows an
+honest empty state.

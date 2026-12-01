@@ -21,7 +21,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import chat, health
+from app.api import chat, health, metrics
 from app.config import get_settings
 from app.database import Base, engine
 from app.guardrails import get_guardrail_manager
@@ -89,3 +89,4 @@ app.add_middleware(
 
 app.include_router(health.router)
 app.include_router(chat.router)
+app.include_router(metrics.router)

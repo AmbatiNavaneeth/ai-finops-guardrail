@@ -112,6 +112,22 @@ class Settings(BaseSettings):
     # classified as "complex", regardless of content.
     router_complexity_char_threshold: int = 600
     
+    
+    # --- Pricing / cost estimation (milestone 5) ---
+    # Per-model pricing, in dollars per MILLION tokens. These are Groq's
+    # published rates for these two specific models as of when this was
+    # written -- provider pricing changes over time, so verify current
+    # rates at https://console.groq.com/docs/models before trusting this
+    # for anything beyond rough estimates.
+    model_pricing: dict[str, dict[str, float]] = {
+        "openai/gpt-oss-20b": {"input_per_million": 0.075, "output_per_million": 0.30},
+        "openai/gpt-oss-120b": {"input_per_million": 0.15, "output_per_million": 0.60},
+    }
+
+    # Fallback price for any model not listed in model_pricing above.
+    default_input_price_per_million: float = 0.20
+    default_output_price_per_million: float = 0.80
+    
 
     model_config = SettingsConfigDict(
         env_file=".env",
