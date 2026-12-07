@@ -53,6 +53,14 @@ def get_metrics(db: Session = Depends(get_db)) -> dict:
     ).scalar() or 0
     cache_hits = db.query(func.count(RequestLog.id)).filter(RequestLog.cache_status == "HIT").scalar() or 0
     cache_hit_rate = (cache_hits / cache_eligible) if cache_eligible else 0.0
+    
+    
+    # Tokens "saved" = tokens that a cache hit returned WITHOUT a new
+    # provider call generating them again. Summed from the (real,
+    # previously-recorded) usage of each cache-hit row.
+    tokens_saved = db.query(func.coalesce(func.sum(RequestLog.total_tokens), 0)).filter(
+        RequestLog.cache_status == "HIT"
+    ).scalar() or 0
 
     blocked_repeated = db.query(func.count(RequestLog.id)).filter(
         RequestLog.guardrail_decision == "blocked_repeated"
@@ -75,10 +83,11 @@ def get_metrics(db: Session = Depends(get_db)) -> dict:
 
     return {
         "total_requests": total_requests,
-        "cache": {
+                "cache": {
             "hit_rate": round(cache_hit_rate, 4),
             "hits": cache_hits,
             "eligible_requests": cache_eligible,
+            "tokens_saved": tokens_saved,
         },
         "guardrails": {
             "blocked_repeated_requests": blocked_repeated,

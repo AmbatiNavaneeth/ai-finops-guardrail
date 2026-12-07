@@ -6,7 +6,7 @@ and protect against runaway agents via session guardrails and token budgets.
 
 ## Project status
 
-**Milestone 5 of 7 — complete.** (Milestones 1-4 also complete.)
+**Milestone 6 of 7 — complete.** (Milestones 1-4 also complete.)
 
 Milestone 1: project setup, configuration loading, database connection,
 health endpoint, and a working pass-through proxy for
@@ -30,7 +30,12 @@ configurable per-model pricing and two new endpoints — `GET /api/metrics`
 (aggregate totals) and `GET /api/logs` (paginated, filterable raw log) —
 to actually report on it.
 
-No dashboard yet — that's milestone 6, which will visualize this same data.
+Milestone 6: a React (Vite + Tailwind + Recharts + Lucide) dashboard
+(frontend/) that consumes GET /api/metrics and GET /api/logs from
+the real backend — KPI cards, 4 charts, and a paginated request log
+table. Auto-refreshes every 10 seconds. No fake data anywhere: an empty
+database shows an honest empty state, not placeholder numbers.
+
 
 ## Important: where to actually run this
 
@@ -263,11 +268,30 @@ python dummy_agent/router_demo.py
 All of these make real calls to Groq (small real cost), which is why
 they're separate scripts rather than part of the automated test suite.
 
-## What's next (milestone 6)
 
-A React dashboard (Vite, Tailwind, Recharts, Lucide React) that actually
-consumes `GET /api/metrics` and `GET /api/logs` — KPI cards for cost
-saved, tokens saved, cache hit rate, requests, and blocked loops; charts
-for request volume and cost comparison; a request log table. No fake
-data — if the backend has no requests logged yet, the dashboard shows an
-honest empty state.
+## Running the dashboard (milestone 6)
+
+With the backend server already running (see above), in a separate
+terminal:
+cd frontend
+npm install
+npm run dev
+Open the URL it prints (usually http://localhost:5173). The dashboard
+polls /api/metrics and /api/logs every 10 seconds; no manual refresh
+needed, though a Refresh button is also there.
+
+**Known limitations at this milestone (intentional, not bugs):**
+- The "Request Volume" and "Model Distribution" charts are built from
+  the most recent ~200 log entries (/api/logs's max page size), not a
+  dedicated time-series endpoint — real data, scoped to recent activity,
+  not full all-time history.
+- The request log table paginates over that same in-memory sample
+  client-side, rather than making a new server request per page.
+- No authentication on the dashboard or the APIs it calls — don't expose
+  this outside your own machine/network until milestone 7.
+
+## What's next (milestone 7)
+
+Production hardening: Docker and Docker Compose, authentication for
+admin endpoints (/api/metrics, /api/logs), rate limiting, tightened
+CORS, structured logging, and deployment guidance.
