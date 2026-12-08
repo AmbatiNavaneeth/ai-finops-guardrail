@@ -6,7 +6,7 @@ and protect against runaway agents via session guardrails and token budgets.
 
 ## Project status
 
-**Milestone 6 of 7 — complete.** (Milestones 1-4 also complete.)
+**Milestone 6 of 7 — complete.** 
 
 Milestone 1: project setup, configuration loading, database connection,
 health endpoint, and a working pass-through proxy for
