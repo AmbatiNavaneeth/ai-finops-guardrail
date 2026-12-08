@@ -306,9 +306,9 @@ The same question asked twice: the first call takes 3.34 seconds (a real Groq ca
 A simple question gets routed to the small/cheap model; a code-heavy question gets routed to the stronger model — both triggered by sending `"model": "auto"`.
 
 ### Dashboard
-![Dashboard KPIs and charts](screenshots/dashboard-1.png)
-![Dashboard model distribution and cache performance](screenshots/dashboard-2.png)
-![Dashboard request log](screenshots/dashboard-3.png)
+![Dashboard KPIs and charts](screenshots/dashboard1.png)
+![Dashboard model distribution and cache performance](screenshots/dashboard2.png)
+![Dashboard request log](screenshots/dashboard3.png)
 The React dashboard (milestone 6): KPI cards, charts, and a live, paginated request log — all built from real data recorded by the backend, no placeholder numbers.
 
 ### Raw metrics API
