@@ -290,6 +290,37 @@ needed, though a Refresh button is also there.
 - No authentication on the dashboard or the APIs it calls — don't expose
   this outside your own machine/network until milestone 7.
 
+
+## Screenshots
+
+### Semantic cache saving a real API call
+![Cache hit demo](screenshots/cache-hit-demo.png)
+The same question asked twice: the first call takes 3.34 seconds (a real Groq call), the second takes 0.03 seconds — served from the local cache instead, at zero cost.
+
+### Guardrail blocking a runaway agent
+![Guardrail block demo](screenshots/guardrail-block-demo.png)
+`dummy_agent/broken_agent.py` sending the same request repeatedly: the first two go through normally, the third gets stopped with HTTP 429 before it ever reaches Groq.
+
+### Model router picking different models automatically
+![Router demo](screenshots/router-demo.png)
+A simple question gets routed to the small/cheap model; a code-heavy question gets routed to the stronger model — both triggered by sending `"model": "auto"`.
+
+### Dashboard
+![Dashboard KPIs and charts](screenshots/dashboard-1.png)
+![Dashboard model distribution and cache performance](screenshots/dashboard-2.png)
+![Dashboard request log](screenshots/dashboard-3.png)
+The React dashboard (milestone 6): KPI cards, charts, and a live, paginated request log — all built from real data recorded by the backend, no placeholder numbers.
+
+### Raw metrics API
+![Metrics API](screenshots/metrics-api.png)
+`GET /api/metrics` — the real, aggregate numbers (cache hit rate, blocked requests, tokens, estimated cost/savings) that the dashboard above is built from.
+
+### Raw logs API
+![Logs API](screenshots/logs-api.png)
+`GET /api/logs` — the individual, per-request records behind those aggregate numbers.
+
+
+
 ## What's next (milestone 7)
 
 Production hardening: Docker and Docker Compose, authentication for
