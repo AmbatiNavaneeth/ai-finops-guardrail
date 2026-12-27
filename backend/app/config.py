@@ -128,6 +128,21 @@ class Settings(BaseSettings):
     default_input_price_per_million: float = 0.20
     default_output_price_per_million: float = 0.80
     
+    # --- Production hardening (milestone 7) ---
+    # If empty, /api/metrics and /api/logs are OPEN to anyone who can
+    # reach them -- an insecure default meant for local development only.
+    admin_api_key: str = ""
+
+    # Per-client-IP request-volume limiter for /v1/chat/completions,
+    # separate from (and in addition to) the per-session token budget.
+    rate_limit_enabled: bool = True
+    rate_limit_requests_per_minute: int = 60
+    rate_limit_window_seconds: float = 60.0
+
+    # "text" (human-readable, default) or "json" (machine-parseable, for
+    # log aggregation tools in a real deployment).
+    log_format: str = "text"
+    
 
     model_config = SettingsConfigDict(
         env_file=".env",

@@ -6,14 +6,9 @@ Milestone 1: pure pass-through proxy.
 Milestone 2: session guardrails (repeated-request blocking, token budget).
 Milestone 3: semantic cache.
 Milestone 4: rule-based model routing.
-Milestone 5: every outcome (success, cache hit, guardrail block, streaming
-rejection) is recorded as a RequestLog row via app/telemetry.py, so
-/api/metrics and /api/logs have a complete, accurate picture -- not just
-the happy path.
-
-Streaming is explicitly rejected (not silently ignored) because silently
-returning a non-streaming response to a client expecting a stream would
-break their application in a confusing way.
+Milestone 5: telemetry recording for every outcome.
+Milestone 7: per-IP rate limiting (app/rate_limit.py) applied to this
+route as well, distinct from the per-session token budget.
 """
 
 from __future__ import annotations
@@ -31,6 +26,7 @@ from app.database import get_db
 from app.guardrails import GuardrailBlocked, get_guardrail_manager
 from app.pricing import compute_cost_breakdown
 from app.provider import forward_chat_completion
+from app.rate_limit import enforce_rate_limit
 from app.router import resolve_model
 from app.schemas.chat import ChatCompletionRequest, build_error_response
 from app.telemetry import record_request
@@ -58,7 +54,7 @@ def list_models() -> dict:
     }
 
 
-@router.post("/v1/chat/completions")
+@router.post("/v1/chat/completions", dependencies=[Depends(enforce_rate_limit)])
 async def chat_completions(
     request: Request,
     body: ChatCompletionRequest,
@@ -102,7 +98,6 @@ async def chat_completions(
 
     payload = body.model_dump(exclude_none=True)
 
-    # --- Model routing (milestone 4) ---
     routing_decision = resolve_model(payload)
     payload["model"] = routing_decision.routed_model
     response_headers["X-Requested-Model"] = routing_decision.requested_model
@@ -121,7 +116,6 @@ async def chat_completions(
     manager = get_guardrail_manager()
     fingerprint = manager.compute_fingerprint(payload)
 
-    # --- Guardrail check 1: repeated-request loop detection ---
     try:
         await manager.check_repeated_request(session_id, fingerprint)
     except GuardrailBlocked as blocked:
@@ -147,7 +141,6 @@ async def chat_completions(
             headers=response_headers,
         )
 
-    # --- Semantic cache lookup (milestone 3) ---
     cache = get_cache()
     cache_hit = cache.lookup(payload)
     if cache_hit is not None:
@@ -189,7 +182,6 @@ async def chat_completions(
         cache_headers = {**response_headers, "X-Cache-Status": "HIT"}
         return JSONResponse(status_code=200, content=response_body, headers=cache_headers)
 
-    # --- Guardrail check 2: token budget (reserve BEFORE calling the provider) ---
     estimated_tokens = estimate_tokens_for_messages(
         [m if isinstance(m, dict) else m.model_dump() for m in payload.get("messages", [])]
     )
@@ -233,7 +225,7 @@ async def chat_completions(
             tokens_source = "actual"
     if tokens_source == "estimate":
         input_tokens = estimated_tokens
-        output_tokens = 0  # unknown without a real provider response; documented limitation
+        output_tokens = 0
     total_tokens = input_tokens + output_tokens
 
     await manager.reconcile_tokens(session_id, estimated_tokens, actual_tokens)

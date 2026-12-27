@@ -1,13 +1,5 @@
 """
 Shared pytest fixtures.
-
-Key decision: tests use a separate SQLite file (test_finops.db) via an
-env var set BEFORE the app's settings/engine are imported, so running
-tests never touches whatever database you're using for manual testing.
-We also set a dummy LLM_API_KEY and TARGET_BASE_URL so settings
-validation doesn't depend on your real .env file, and so no test can
-accidentally reach the real Groq API -- every provider call in tests is
-mocked (see test_chat_passthrough.py).
 """
 
 import os
@@ -31,11 +23,6 @@ def client() -> TestClient:
 
 @pytest.fixture(scope="session")
 def _shared_test_embedder():
-    """
-    Loads the FastEmbed model ONCE for the whole test session, so every
-    isolated per-test cache below can reuse it instead of re-loading it
-    (slow) for every single test function.
-    """
     from fastembed import TextEmbedding
 
     return TextEmbedding(model_name="sentence-transformers/all-MiniLM-L6-v2")
@@ -43,24 +30,7 @@ def _shared_test_embedder():
 
 @pytest.fixture(autouse=True)
 def isolated_cache(tmp_path, monkeypatch, _shared_test_embedder):
-    """
-    IMPORTANT: by default, EVERY test gets its own fresh, EMPTY semantic
-    cache pointed at a unique temporary folder -- never the real
-    production ./qdrant_storage folder.
-
-    Without this, tests would all share one real, persistent, on-disk
-    cache. An earlier test asking "Hello" would get cached, and a LATER,
-    unrelated test that happens to also send "Hello" (expecting to
-    exercise a mocked provider error, say) would silently get the
-    earlier test's cached answer instead -- making test results depend
-    on execution order and what other tests happened to ask. This
-    fixture prevents that by giving every test a clean slate.
-
-    Tests that specifically want to exercise cache hit/miss behavior
-    across MULTIPLE calls within one test (see
-    test_chat_cache_integration.py) define their own `patched_cache`
-    fixture, which overrides this default for those specific tests.
-    """
+    """Every test gets its own fresh, EMPTY semantic cache (see milestone 3's bug-fix notes)."""
     fresh_cache = SemanticCache(
         storage_path=str(tmp_path / "qdrant_isolated"),
         collection_name="isolated_test_collection",
@@ -69,3 +39,22 @@ def isolated_cache(tmp_path, monkeypatch, _shared_test_embedder):
     )
     monkeypatch.setattr("app.api.chat.get_cache", lambda: fresh_cache)
     yield fresh_cache
+
+
+@pytest.fixture(autouse=True)
+def disable_rate_limiting_by_default(monkeypatch):
+    """
+    By default, every test disables the milestone 7 rate limiter.
+
+    WHY: Starlette's TestClient makes every request look like it comes
+    from the same fake client ("testclient"), so the rate limiter's
+    per-IP bucket is SHARED across every single test in the whole suite.
+    With the default 60-requests-per-60-seconds limit, a full test run
+    making more than 60 chat requests total (easily possible across all
+    our test files) would start failing LATER tests with a false 429 --
+    not because anything is broken, but because the limiter can't tell
+    "60 tests each making 1 request" apart from "1 client making 60
+    requests". test_rate_limit.py explicitly re-enables this (with a
+    tiny limit) for its own tests only.
+    """
+    monkeypatch.setattr("app.rate_limit.settings.rate_limit_enabled", False)

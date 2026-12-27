@@ -2,10 +2,9 @@
 GET /api/metrics -- aggregate totals across all recorded requests.
 GET /api/logs    -- paginated, filterable raw request log.
 
-Both read from the request_logs table (app/models/telemetry.py),
-populated by app/telemetry.py as every request in app/api/chat.py is
-handled. These are the only two places this data is actually surfaced --
-the dashboard (milestone 6) will consume these same endpoints.
+Milestone 7: both endpoints now require admin authentication (see
+app/admin_auth.py) -- open by default only when ADMIN_API_KEY is unset,
+which is logged as a startup warning in app/main.py.
 """
 
 from __future__ import annotations
@@ -14,10 +13,11 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.admin_auth import require_admin_auth
 from app.database import get_db
 from app.models.telemetry import RequestLog
 
-router = APIRouter(prefix="/api", tags=["metrics"])
+router = APIRouter(prefix="/api", tags=["metrics"], dependencies=[Depends(require_admin_auth)])
 
 
 def _serialize_log(row: RequestLog) -> dict:
@@ -53,11 +53,7 @@ def get_metrics(db: Session = Depends(get_db)) -> dict:
     ).scalar() or 0
     cache_hits = db.query(func.count(RequestLog.id)).filter(RequestLog.cache_status == "HIT").scalar() or 0
     cache_hit_rate = (cache_hits / cache_eligible) if cache_eligible else 0.0
-    
-    
-    # Tokens "saved" = tokens that a cache hit returned WITHOUT a new
-    # provider call generating them again. Summed from the (real,
-    # previously-recorded) usage of each cache-hit row.
+
     tokens_saved = db.query(func.coalesce(func.sum(RequestLog.total_tokens), 0)).filter(
         RequestLog.cache_status == "HIT"
     ).scalar() or 0
@@ -83,7 +79,7 @@ def get_metrics(db: Session = Depends(get_db)) -> dict:
 
     return {
         "total_requests": total_requests,
-                "cache": {
+        "cache": {
             "hit_rate": round(cache_hit_rate, 4),
             "hits": cache_hits,
             "eligible_requests": cache_eligible,
